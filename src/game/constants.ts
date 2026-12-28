@@ -86,8 +86,10 @@ export const GAME = {
      * COL_WALL_DOOR_LF y .002: x 12.29..13.46, cara exterior z 4.485) quede
      * justo detrás de la puerta de salida de la sala segura de Zona1
      * (x -4.1, z 22), con su suelo (COL_FLOOR, y 0.006) a la altura del hall (0.5).
+     * Con la escala S = 1.2 de scripts/chunk-maps.mjs (medidas de antes sin escalar):
+     * x = -4.106 + 12.875·S, y = 0.5 - 0.006·S, z = 22 + 4.485·S.
      */
-    POS: { x: 8.769, y: 0.494, z: 26.485 },
+    POS: { x: 11.344, y: 0.4928, z: 27.382 },
     ROT_Y: Math.PI,
     /** Metros alrededor del jugador que deben estar cargados al entrar. */
     GATE_RADIUS: VIEW_DISTANCE,

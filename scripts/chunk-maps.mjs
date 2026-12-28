@@ -34,6 +34,11 @@ import sharp from "sharp";
 /** Nodos que deben vivir en el chunk core (lógica de juego, no visual). */
 const CORE_BASE = [/^col_/i, /spawn_/i, /fuse_box/i];
 
+/** simplifyAbsolute: peso de las UV frente a la posición (m por unidad de UV). */
+const UV_WEIGHT = 0.2;
+/** Aristas con más ángulo que este quedan marcadas; el resto, suaves. */
+const CREASE_COS = Math.cos((40 * Math.PI) / 180);
+
 const ZONES = [
   {
     name: "Zona1",
@@ -53,7 +58,11 @@ const ZONES = [
     cellSize: 5,
     core: CORE_BASE,
     textureSize: 1024,
-    simplifyError: 0.0005,
+    // Modelo de 1.5 M de triángulos: error máximo absoluto en mm, para no
+    // perder piezas pequeñas (hojas, tazas…). 3 mm < 1 píxel a 240p desde 0.5 m.
+    simplifyMm: 3,
+    // Si cambia, ajustar GAME.LEVEL1.POS (la puerta debe coincidir con Zona1).
+    scale: 1.2,
   },
 ];
 
@@ -88,8 +97,13 @@ async function buildZone(zone) {
     dedup(),
     // keepLeaves: los Spawn_* son empties sin mesh y deben sobrevivir.
     prune({ keepLeaves: true, keepAttributes: false }),
-    weld(),
-    simplify({ simplifier: MeshoptSimplifier, error: zone.simplifyError }),
+    ...(zone.simplifyMm
+      ? [simplifyAbsolute(zone.simplifyMm / 1000), weld()]
+      : [
+          weld(),
+          simplify({ simplifier: MeshoptSimplifier, error: zone.simplifyError }),
+        ]),
+    ...(zone.scale ? [scaleScene(zone.scale)] : []),
     textureCompress({
       encoder: sharp,
       targetFormat: "webp",
@@ -142,6 +156,123 @@ async function buildZone(zone) {
     `✔ ${zone.name}: ${manifest.chunks.length} chunks + core, ` +
       `${mb(src)} → ${mb(total)} en ${((performance.now() - t0) / 1000).toFixed(1)}s`,
   );
+}
+
+/** Escala todo el mapa (colliders incluidos) con un nodo raíz. */
+function scaleScene(k) {
+  return (doc) => {
+    for (const scene of doc.getRoot().listScenes()) {
+      const root = doc.createNode("Scale").setScale([k, k, k]);
+      for (const child of scene.listChildren()) root.addChild(child);
+      scene.addChild(root);
+    }
+  };
+}
+
+/**
+ * Simplifica con un error máximo en metros (no por porcentaje).
+ *
+ * El modelo trae normales por cara, así que casi todos los vértices están
+ * duplicados y el simplificador no puede fundirlos. Se descartan las normales,
+ * se suelda, se simplifica (vigilando las UV) y se recalculan por ángulo.
+ */
+function simplifyAbsolute(maxError) {
+  return async (doc) => {
+    const prims = new Map();
+    for (const node of doc.getRoot().listNodes()) {
+      const mesh = node.getMesh();
+      if (!mesh || /^col_/i.test(node.getName())) continue;
+      const scale = Math.max(...node.getWorldScale().map(Math.abs));
+      for (const prim of mesh.listPrimitives()) {
+        prims.set(prim, Math.max(scale, prims.get(prim) ?? 0));
+        prim.setAttribute("NORMAL", null).setAttribute("TANGENT", null);
+      }
+    }
+    await doc.transform(weld());
+
+    let before = 0;
+    let after = 0;
+    for (const [prim, scale] of prims) {
+      const position = prim.getAttribute("POSITION");
+      const uv = prim.getAttribute("TEXCOORD_0");
+      const pos = new Float32Array(position.getArray());
+      const src = new Uint32Array(prim.getIndices().getArray());
+      const error = maxError / scale;
+      const [indices] = uv
+        ? MeshoptSimplifier.simplifyWithAttributes(
+            src, pos, 3, new Float32Array(uv.getArray()), 2, [UV_WEIGHT, UV_WEIGHT],
+            null, 0, error, ["ErrorAbsolute"],
+          )
+        : MeshoptSimplifier.simplify(src, pos, 3, 0, error, ["ErrorAbsolute"]);
+      before += src.length / 3;
+      after += indices.length / 3;
+
+      if (indices.length === 0) {
+        prim.dispose();
+        continue;
+      }
+      // Sin índices, con una normal por esquina; el weld() posterior reindexa.
+      const buffer = position.getBuffer();
+      const corners = (name, array, type) =>
+        prim.setAttribute(
+          name,
+          doc.createAccessor().setType(type).setArray(array).setBuffer(buffer),
+        );
+      const expand = (array, size) => {
+        const out = new Float32Array(indices.length * size);
+        indices.forEach((v, i) => {
+          for (let k = 0; k < size; k++) out[i * size + k] = array[v * size + k];
+        });
+        return out;
+      };
+      const points = expand(pos, 3);
+      prim.setIndices(null);
+      corners("POSITION", points, "VEC3");
+      corners("NORMAL", creasedNormals(points), "VEC3");
+      if (uv) corners("TEXCOORD_0", expand(uv.getArray(), 2), "VEC2");
+    }
+    console.log(`  triángulos: ${before} → ${after} (error ≤ ${maxError * 1000} mm)`);
+  };
+}
+
+function creasedNormals(points) {
+  const faces = points.length / 9;
+  const area = new Float32Array(faces * 3); // normal × área
+  const unit = new Float32Array(faces * 3);
+  const around = new Map(); // posición → caras que la tocan
+  const keyOf = (c) =>
+    `${points[c * 3]},${points[c * 3 + 1]},${points[c * 3 + 2]}`;
+
+  for (let f = 0; f < faces; f++) {
+    const p = points.subarray(f * 9, f * 9 + 9);
+    const [ux, uy, uz] = [p[3] - p[0], p[4] - p[1], p[5] - p[2]];
+    const [vx, vy, vz] = [p[6] - p[0], p[7] - p[1], p[8] - p[2]];
+    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+    const len = Math.hypot(...n) || 1;
+    for (let k = 0; k < 3; k++) {
+      area[f * 3 + k] = n[k];
+      unit[f * 3 + k] = n[k] / len;
+      const key = keyOf(f * 3 + k);
+      if (!around.has(key)) around.set(key, []);
+      around.get(key).push(f);
+    }
+  }
+
+  const out = new Float32Array(points.length);
+  for (let c = 0; c < faces * 3; c++) {
+    const f = Math.floor(c / 3);
+    const [x, y, z] = unit.subarray(f * 3, f * 3 + 3);
+    const sum = [0, 0, 0];
+    for (const g of around.get(keyOf(c))) {
+      const dot = x * unit[g * 3] + y * unit[g * 3 + 1] + z * unit[g * 3 + 2];
+      if (dot < CREASE_COS) continue;
+      for (let k = 0; k < 3; k++) sum[k] += area[g * 3 + k];
+    }
+    const len = Math.hypot(...sum);
+    const n = len > 0 ? sum.map((v) => v / len) : [0, 1, 0];
+    out.set(n, c * 3);
+  }
+  return out;
 }
 
 /**

@@ -1,103 +1,70 @@
 """
-Optimiza Zona_2.blend (apartamento) para la web, en Blender en modo fondo.
+Prepara ModernApartment.blend (modelo completo) para la web y lo exporta a GLB.
 
-- NO modifica Zona_2.blend: guarda una copia Zona_2_web.blend.
-- Soldado de vértices (Merge by Distance) antes de reducir: los modelos
-  vienen con los vértices separados por cara (casi cada triángulo es una
-  pieza suelta) y el Decimate, sin conectividad, los destroza.
-- Decimate (collapse) en los objetos pesados, como modificador SIN aplicar en
-  la copia (se puede ajustar luego) y aplicado al exportar.
+- NO modifica el .blend y NO reduce triángulos: de eso se encarga
+  `pnpm chunk-maps`, con un límite de error en mm (`simplifyMm`). El Decimate
+  por porcentaje que había aquí borraba hojas, macetas y jarrones enteros.
+- Alfombras: estaban a 5 mm del suelo y, con el snapping de vértices PS1, el
+  suelo las atravesaba. Se levantan RUG_LIFT.
+- Cuadros: llevaban un cristal opaco delante (se veían negros). Se quita.
 - Texturas a 1024 px como máximo.
-- Exporta a GLB solo lo visible de ENV_ZONE2 + los COL_* de _COLLISION.
 
 Uso (desde la raíz del proyecto, ~20 s):
-  blender -b RUTA/Zona_2.blend --python scripts/blender/optimize_apartment.py
-      -- assets-src/models/apartment/ModernApartment.glb RUTA/Zona_2_web.blend
-  (todo en una línea)
+  blender -b RUTA/ModernApartment.blend --python-exit-code 1 \
+    -P scripts/blender/optimize_apartment.py -- assets-src/models/apartment/ModernApartment.glb
   pnpm chunk-maps ModernApartment
 """
-import bmesh
-import bpy
-import math
 import sys
 
-argv = sys.argv[sys.argv.index("--") + 1:]
-OUT_GLB, OUT_BLEND = argv[0], argv[1]
+import bmesh
+import bpy
 
+OUT_GLB = sys.argv[sys.argv.index("--") + 1]
 MAX_TEX = 1024
-DECIMATE_ABOVE = 15000      # triángulos
-TARGET_MIN, TARGET_MAX = 4000, 25000
-TARGET_RATIO = 0.12
+RUG_LIFT = 0.025       # m
+PAINTING_LIFT = 0.012  # m, lámina respecto al fondo del marco
 
-deps = bpy.context.evaluated_depsgraph_get()
-
-
-def tri_count(ob):
-    ev = ob.evaluated_get(deps)
-    me = ev.to_mesh()
-    me.calc_loop_triangles()
-    n = len(me.loop_triangles)
-    ev.to_mesh_clear()
-    return n
+visual = [o for o in bpy.data.collections["ModernApartment"].all_objects if o.type == 'MESH']
+colliders = [o for o in bpy.data.collections["_COLLISION"].all_objects if o.type == 'MESH']
 
 
-env = bpy.data.collections["ENV_ZONE2"]
-col = bpy.data.collections["_COLLISION"]
-
-visual = [o for o in env.all_objects
-          if o.type == 'MESH' and not o.hide_render and not o.hide_viewport
-          and not o.hide_get()]
-colliders = [o for o in col.all_objects if o.type == 'MESH']
-skipped = [o.name for o in env.all_objects if o not in visual]
-
-# ── 1. Soldar vértices ───────────────────────────────────────────────────────
-MERGE_DIST = 0.0005  # 0.5 mm
-SMOOTH_ANGLE = math.radians(35)
-
-welded = set()
-for ob in visual:
-    me = ob.data
-    if me.name in welded:
-        continue
-    if me.users > 1:
-        ob.data = me = me.copy()
-    welded.add(me.name)
-
-    # Las normales personalizadas son las que separaban los vértices.
-    if me.has_custom_normals:
-        with bpy.context.temp_override(object=ob, active_object=ob):
-            bpy.ops.mesh.customdata_custom_splitnormals_clear()
-
+def edit(ob, fn):
+    """Aplica fn(bmesh, nombres de material) en coordenadas de mundo."""
     bm = bmesh.new()
-    bm.from_mesh(me)
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=MERGE_DIST)
-    bm.to_mesh(me)
+    bm.from_mesh(ob.data)
+    bm.transform(ob.matrix_world)
+    names = [m.name if m else "" for m in ob.data.materials]
+    fn(bm, lambda f: names[f.material_index] if names else "")
+    bm.transform(ob.matrix_world.inverted())
+    bm.to_mesh(ob.data)
     bm.free()
-    # Sombreado suave salvo en aristas de más de 35º.
-    me.set_sharp_from_angle(angle=SMOOTH_ANGLE)
 
-deps = bpy.context.evaluated_depsgraph_get()
 
-# ── 2. Decimate ──────────────────────────────────────────────────────────────
-before = after_est = 0
-for ob in visual:
-    n = tri_count(ob)
-    before += n
-    if n <= DECIMATE_ABOVE:
-        after_est += n
-        continue
-    target = max(TARGET_MIN, min(TARGET_MAX, int(n * TARGET_RATIO)))
-    if ob.data.users > 1:
-        ob.data = ob.data.copy()
-    mod = ob.modifiers.new("WebDecimate", 'DECIMATE')
-    mod.decimate_type = 'COLLAPSE'
-    mod.ratio = target / n
-    mod.use_collapse_triangulate = True
-    after_est += target
-    print(f"  decimate {ob.name}: {n} -> ~{target}")
+def lift_rug(match):
+    def fn(bm, mat):
+        verts = {v for f in bm.faces if match(mat(f)) for v in f.verts}
+        assert verts, "alfombra no encontrada"
+        for v in verts:
+            v.co.z += RUG_LIFT
+    return fn
 
-# ── 3. Texturas ──────────────────────────────────────────────────────────────
-scaled = 0
+
+def fix_paintings(bm, mat):
+    glass = [f for f in bm.faces if mat(f) == "Glass"]
+    assert glass, "cristal de los cuadros no encontrado"
+    bmesh.ops.delete(bm, geom=glass, context='FACES')
+    for f in [f for f in bm.faces if mat(f).startswith("Painting")]:
+        n = f.normal.copy()
+        for v in f.verts:
+            v.co += n * PAINTING_LIFT / max(1, sum(mat(g).startswith("Painting") for g in v.link_faces))
+
+
+O = bpy.data.objects
+edit(O["OficeDecors_Black_0"], lift_rug(lambda m: m == "Carpet"))
+edit(O["CouchSet_Black_0"], lift_rug(lambda m: m.startswith("texturatapete")))
+edit(O["BedroomRug_Fabrics0070.001_0"], lift_rug(lambda m: True))
+edit(O["Paintings_Black_0"], fix_paintings)
+
 for img in bpy.data.images:
     w, h = img.size[:]
     if max(w, h) <= MAX_TEX or w == 0:
@@ -105,29 +72,20 @@ for img in bpy.data.images:
     k = MAX_TEX / max(w, h)
     img.scale(max(1, int(w * k)), max(1, int(h * k)))
     if img.packed_file is not None:
-        img.pack()  # re-empaquetar los píxeles reducidos
-    scaled += 1
+        img.pack()
 
-# Huérfanos (Image_61, materiales sin uso…)
-bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+# Las colecciones ocultas no se pueden seleccionar: mostrarlas todas.
+def show(lc):
+    lc.exclude = False
+    lc.hide_viewport = False
+    for c in lc.children:
+        show(c)
 
-# ── 4. Exportar ──────────────────────────────────────────────────────────────
-# _COLLISION está excluida de la view layer: incluirla para poder seleccionar.
-def find_layer_coll(lc, name):
-    if lc.collection.name == name:
-        return lc
-    for child in lc.children:
-        found = find_layer_coll(child, name)
-        if found:
-            return found
-    return None
 
-layer_col = find_layer_coll(bpy.context.view_layer.layer_collection, "_COLLISION")
-was_excluded = layer_col.exclude
-layer_col.exclude = False
-
+show(bpy.context.view_layer.layer_collection)
 bpy.ops.object.select_all(action='DESELECT')
 for ob in visual + colliders:
+    ob.hide_viewport = False
     ob.hide_set(False)
     ob.select_set(True)
 
@@ -135,24 +93,11 @@ bpy.ops.export_scene.gltf(
     filepath=OUT_GLB,
     export_format='GLB',
     use_selection=True,
-    export_apply=True,          # aplica el Decimate al exportar
+    export_apply=True,
     export_yup=True,
     export_image_format='AUTO',
-    export_texcoords=True,
-    export_normals=True,
-    export_tangents=False,
-    export_materials='EXPORT',
+    export_animations=False,
     export_cameras=False,
     export_lights=False,
-    export_animations=False,
-    export_extras=False,
 )
-
-layer_col.exclude = was_excluded
-
-# Copia para seguir trabajando en Blender (el original queda intacto).
-bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND, copy=True, compress=True)
-
-print(f"=== RESUMEN visibles={len(visual)} colliders={len(colliders)} "
-      f"tris {before} -> ~{after_est} texturas_reducidas={scaled}")
-print("=== NO exportados (ocultos):", skipped)
+print(f"=== visibles={len(visual)} colliders={len(colliders)} → {OUT_GLB}")
