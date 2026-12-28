@@ -662,6 +662,7 @@ export class Game {
       // BUGFIX: comunicar el radio del player al enemigo para resolver
       // correctamente la colisión cápsula-cápsula.
       playerRadius: GAME.PLAYER.RADIUS,
+      playerHeight: GAME.PLAYER.HEIGHT,
     });
 
     // Orientación inicial del enemy hacia un punto de referencia

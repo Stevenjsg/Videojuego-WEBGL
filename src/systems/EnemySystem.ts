@@ -16,6 +16,8 @@ export type EnemySystemConfig = {
   detectionRangeRunning?: number;
   /** Radio de la cápsula del player para resolver el contacto físico */
   playerRadius?: number;
+  /** Altura de los ojos: `playerPos` es la cámara, no los pies. */
+  playerHeight?: number;
 };
 
 export type EnemyAdvancedInput = {
@@ -45,7 +47,14 @@ export type EnemyAdvancedInput = {
   occluderMeshes?: THREE.Object3D[];
 };
 
+/** Desnivel (pies a pies) hasta el que detecta al player: media escalera. */
 const SAME_FLOOR_DY = 2.5;
+/** Si ya le perseguía, no lo pierde aunque llegue a la otra planta (4.3 m). */
+const CHASE_FLOOR_DY = 5;
+/** Desnivel máximo para golpear: unos escalones, nunca a través del suelo. */
+const CATCH_DY = 1.2;
+/** Velocidad vertical (m/s) al pisar escalones: sin ella sube a saltos. */
+const STEP_SPEED = 3;
 const TORSO_OFFSET_Y = 0.9;
 
 /** Recalcular el camino cada N segundos o si el objetivo se mueve > N m. */
@@ -59,7 +68,7 @@ const WAYPOINT_RADIUS = 0.25;
  * margen de la navmesh (= enemy.radius) para que, siguiendo el camino, el
  * redondeo de celdas no lo deje rozando una pared y atascado.
  */
-const WORLD_COLLISION_SCALE = 0.75;
+const WORLD_COLLISION_SCALE = 0.7;
 
 /** Patrulla: radio de búsqueda de destinos, velocidad y esperas. */
 const PATROL_RADIUS = 12;
@@ -74,6 +83,8 @@ export class EnemySystem {
   private catchDistance: number;
   private grace: number;
   private playerRadius: number;
+  private playerHeight: number;
+  private playerFeet = new THREE.Vector3();
 
   public behaviorState: EnemyBehaviorState = "IDLE";
 
@@ -140,6 +151,7 @@ export class EnemySystem {
     this.detectionRange = cfg.detectionRange ?? 8;
     this.detectionRangeRunning = cfg.detectionRangeRunning ?? 14;
     this.playerRadius = cfg.playerRadius ?? 0.3;
+    this.playerHeight = cfg.playerHeight ?? 1.8;
   }
 
   /** Navmesh de la zona activa; null para moverse en línea recta. */
@@ -157,7 +169,9 @@ export class EnemySystem {
   // ── Loop principal ───────────────────────────────────────────────────────
 
   updateAdvanced(input: EnemyAdvancedInput): boolean {
-    const { dt, camera, playerPos } = input;
+    const { dt, camera } = input;
+    const playerPos = this.playerFeet.copy(input.playerPos);
+    playerPos.y -= this.playerHeight;
 
     this.enemy.updateAnimation(dt);
 
@@ -176,12 +190,14 @@ export class EnemySystem {
       return false;
     }
 
-    // Distancia horizontal y check de "mismo piso"
+    // Distancia horizontal y desnivel
     const dxP = this.enemy.position.x - playerPos.x;
     const dzP = this.enemy.position.z - playerPos.z;
     const horizDist = Math.hypot(dxP, dzP);
+    const floorDy = Math.abs(this.enemy.position.y - playerPos.y);
     const sameFloor =
-      Math.abs(this.enemy.position.y - playerPos.y) < SAME_FLOOR_DY;
+      floorDy <
+      (this.behaviorState === "CHASE" ? CHASE_FLOOR_DY : SAME_FLOOR_DY);
 
     // Freeze: congelado mientras esté dentro del haz de la linterna y sin
     // obstáculos entre medias. No hay tiempo límite.
@@ -222,19 +238,25 @@ export class EnemySystem {
       this.enemy.radius * WORLD_COLLISION_SCALE,
     );
 
-    // Ajustar Y al suelo (permite subir escaleras / rampas)
-    this.enemy.position.y = this.collision.getFloorAt(
+    // Ajustar Y al suelo (permite subir escaleras / rampas), sin saltos
+    const floorY = this.collision.getFloorAt(
       this.enemy.position.x,
       this.enemy.position.z,
       this.enemy.position.y,
       this.enemy.radius,
+    );
+    this.enemy.position.y += THREE.MathUtils.clamp(
+      floorY - this.enemy.position.y,
+      -STEP_SPEED * dt,
+      STEP_SPEED * dt,
     );
 
     // ── Colisión enemy ↔ player ─────────────────────────────────────────────
     // Empuja al enemy fuera de la cápsula del player y, si llega a tocarlo
     // dentro del rango de captura, devuelve true → caught.
     if (input.playerHidden) return false;
-    return this.resolveContactWithPlayer(playerPos, sameFloor);
+    const canHit = Math.abs(this.enemy.position.y - playerPos.y) < CATCH_DY;
+    return this.resolveContactWithPlayer(playerPos, canHit);
   }
 
   // ── Movimiento ───────────────────────────────────────────────────────────
@@ -405,9 +427,9 @@ export class EnemySystem {
    */
   private resolveContactWithPlayer(
     playerPos: THREE.Vector3,
-    sameFloor: boolean,
+    canHit: boolean,
   ): boolean {
-    if (!sameFloor) return false;
+    if (!canHit) return false;
 
     const dx = this.enemy.position.x - playerPos.x;
     const dz = this.enemy.position.z - playerPos.z;

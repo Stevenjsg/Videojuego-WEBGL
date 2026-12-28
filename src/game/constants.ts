@@ -70,10 +70,11 @@ export const GAME = {
     DOOR_OPEN_DELAY: 0.6,
     /**
      * Agente de la navmesh (ver NavMeshSystem). RADIUS: algo mayor que el
-     * radio de colisión con el mundo (0.45 × 0.75 = 0.34, EnemySystem) para no
+     * radio de colisión con el mundo (0.45 × 0.7 = 0.32, EnemySystem) para no
      * rozar paredes, pero pequeño para no cerrar los huecos de puerta de 1 m.
+     * MAX_CLIMB: el primer escalón de la escalera del hall mide 0.43 m.
      */
-    NAV: { RADIUS: 0.38, HEIGHT: 1.8, MAX_CLIMB: 0.4 },
+    NAV: { RADIUS: 0.38, HEIGHT: 1.8, MAX_CLIMB: 0.5 },
   },
 
   LEVEL1: {
