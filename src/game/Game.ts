@@ -201,6 +201,8 @@ export class Game {
       skyColor: light.SKY_COLOR,
       groundColor: light.GROUND_COLOR,
       ambientIntensity: light.AMBIENT_INTENSITY,
+      floorColor: light.FLOOR_COLOR,
+      floorIntensity: light.FLOOR_INTENSITY,
       fogColor: light.FOG_COLOR,
       fogNear: light.FOG_NEAR,
       fogFar: GAME.VIEW_DISTANCE,

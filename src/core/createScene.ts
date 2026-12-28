@@ -4,6 +4,8 @@ export type SceneLighting = {
   skyColor: THREE.ColorRepresentation;
   groundColor: THREE.ColorRepresentation;
   ambientIntensity: number;
+  floorColor: THREE.ColorRepresentation;
+  floorIntensity: number;
   fogColor: THREE.ColorRepresentation;
   fogNear: number;
   /** Distancia a la que la niebla es totalmente opaca. */
@@ -30,6 +32,12 @@ export function createScene(lighting: SceneLighting) {
     lighting.ambientIntensity,
   );
   scene.add(ambient);
+
+  // Relleno del suelo: hemisférica con la mitad inferior negra. Las caras que
+  // miran arriba la reciben entera, las paredes a medias y los techos nada.
+  scene.add(
+    new THREE.HemisphereLight(lighting.floorColor, 0x000000, lighting.floorIntensity),
+  );
 
   // Luz puntual muy tenue en el techo — da una referencia espacial sin revelar nada
   const ceiling = new THREE.PointLight(0x1a000a, 0.25, 14, 2.2);

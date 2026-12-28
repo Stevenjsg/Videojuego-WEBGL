@@ -27,7 +27,10 @@ export const GAME = {
     SKY_COLOR: 0x8c94b4,
     GROUND_COLOR: 0x2e2622,
     /** Bajo a propósito: la oscuridad la rompen las lámparas y la linterna. */
-    AMBIENT_INTENSITY: 0.22,
+    AMBIENT_INTENSITY: 0.6,
+    /** Relleno cálido desde arriba: ilumina sobre todo el suelo. 0 = apagado. */
+    FLOOR_COLOR: 0xffc890,
+    FLOOR_INTENSITY: 0.5,
     FOG_COLOR: 0x08080c,
     /** La niebla empieza aquí y es opaca en VIEW_DISTANCE. */
     FOG_NEAR: 2,
